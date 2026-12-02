@@ -16,6 +16,20 @@
 else
 {
     <section id="modal-examples">
+
+        <!-- Dolly Arama Alanı -->
+        <div class="row mb-2">
+            <div class="col-md-4">
+                <div class="input-group input-group-merge">
+                    <span class="input-group-text">🔍</span>
+                    <input type="text" id="dollySearch" class="form-control" placeholder="Dolly adına göre ara..." autocomplete="off" />
+                </div>
+            </div>
+            <div class="col-md-8 d-flex align-items-center">
+                <small class="text-muted" id="dollySearchInfo"></small>
+            </div>
+        </div>
+
         <!-- Dolly Kartları Listesi -->
         <div class="row">
             @foreach (var dolly in Model.DollyList)
@@ -34,6 +48,12 @@ else
                 string latVal = sonGps?.Latitude?.ToString(CultureInfo.InvariantCulture) ?? "";
                 string lngVal = sonGps?.Longitude?.ToString(CultureInfo.InvariantCulture) ?? "";
 
+                // Son veri 5 dakikadan eskiyse (veya hiç yoksa) kart gri olur
+                bool veriEski = sonSicaklik?.Time == null || (DateTime.Now - sonSicaklik.Time.Value).TotalMinutes > 5;
+                string kartRenk = sonSicaklik?.Sicaklik1 == null
+                    ? "#b3b3b3"
+                    : (sicaklikDegeri <= 25 ? (veriEski ? "#b3b3b3" : "#28c76f") : "#ea5455");
+
                 <div class="col-md-2 mb-2">
                     <div class="card text-center doly-card" style="cursor:pointer;"
                          data-dolly-id="@dolly.Id"
@@ -41,11 +61,13 @@ else
                          data-doly-serial="@dolly.SerialNumber"
                          data-lat="@latVal"
                          data-lng="@lngVal"
+                         data-temp="@(sonSicaklik?.Sicaklik1?.ToString(CultureInfo.InvariantCulture) ?? "")"
+                         data-updated-ms=""
                          data-status="@(sonDurum?.SensorDegeri == true ? "true" : "false")">
 
-                        <div class="card-body" data-field="body" style="background-color: @(sonSicaklik?.Sicaklik1 == null ? "#b3b3b3" : (sicaklikDegeri <= 25 ? "#28c76f" : "#ea5455")); border-radius: 8px; padding: 1rem;">
+                        <div class="card-body" data-field="body" style="background-color: @kartRenk; border-radius: 8px; padding: 1rem;">
                             <h5 class="fw-bolder text-white">@dolly.Name</h5>
-                                
+
                             <div class="row text-white">
                                 <div class="col-md-4">
                                     <small>Sıcaklık</small>
@@ -56,9 +78,10 @@ else
                                     <h6 class="fw-bold" data-field="nem">%@(sonNem?.Nem1?.ToString("0") ?? "0")</h6>
                                 </div>
                                 <div class="col-md-4">
-                             <span class="badge @(sonDurum?.SensorDegeri == true ? "bg-warning text-dark" : "bg-light text-dark") fw-bold" data-field="status-badge" style="font-size: 0.75rem;">
-                                    @(sonDurum?.SensorDegeri == true ? "DOLU" : "BOŞ")
-                                </span></div>
+                                    <span class="badge @(sonDurum?.SensorDegeri == true ? "bg-warning text-dark" : "bg-light text-dark") fw-bold" data-field="status-badge" style="font-size: 0.75rem;">
+                                        @(sonDurum?.SensorDegeri == true ? "DOLU" : "BOŞ")
+                                    </span>
+                                </div>
                             </div>
                             <div class="text-white mt-1 pt-1" style="border-top: 1px solid rgba(255,255,255,.4); font-size: .8rem;">
                                 <div>ULD: <b data-field="uld">@uldText</b></div>
@@ -244,6 +267,35 @@ else
             const toIso = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`;
             let chartStartPicker, chartEndPicker;
 
+            // --- Eski veri (5 dk) kontrolü ve kart rengi ---
+            const STALE_MS = 5 * 60 * 1000;
+
+            // "dd.MM.yyyy HH:mm:ss" -> epoch ms (parse edilemezse null)
+            function parseTrDate(str) {
+                const m = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec((str || '').trim());
+                if (!m) return null;
+                return new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +m[6]).getTime();
+            }
+
+            function applyCardColor(card) {
+                const body = card.querySelector('[data-field="body"]');
+                if (!body) return;
+                const tempStr = card.getAttribute('data-temp');
+                const updMs = parseInt(card.getAttribute('data-updated-ms'));
+
+                // Hiç sıcaklık verisi yoksa gri
+                if (tempStr === null || tempStr === '') {
+                    body.style.backgroundColor = '#b3b3b3';
+                    return;
+                }
+
+                const temp = parseFloat(tempStr);
+                const stale = isNaN(updMs) || (Date.now() - updMs) > STALE_MS;
+
+                if (temp > 25) body.style.backgroundColor = '#ea5455';            // sıcak: kırmızı
+                else body.style.backgroundColor = stale ? '#b3b3b3' : '#28c76f';  // eski veri: gri, taze veri: yeşil
+            }
+
             function wirePickerClosing(pickers) {
                 const list = [].concat(pickers);
                 list.forEach(fp => {
@@ -266,6 +318,38 @@ else
                 new MutationObserver(() => {
                     if (m.classList.contains('show') && m.getAttribute('aria-hidden') === 'true') m.removeAttribute('aria-hidden');
                 }).observe(m, { attributes: true, attributeFilter: ['aria-hidden', 'class'] });
+            });
+
+            // --- Sayfa yüklenince kartların rengini uygula ---
+            document.addEventListener('DOMContentLoaded', function () {
+                document.querySelectorAll('.doly-card').forEach(card => {
+                    const updText = card.querySelector('[data-field="updated"]')?.textContent;
+                    const ms = parseTrDate(updText);
+                    card.setAttribute('data-updated-ms', ms ?? '');
+                    applyCardColor(card);
+                });
+            });
+
+            // --- Dolly Arama ---
+            document.addEventListener('DOMContentLoaded', function () {
+                const input = document.getElementById('dollySearch');
+                const info = document.getElementById('dollySearchInfo');
+                if (!input) return;
+
+                input.addEventListener('input', function () {
+                    const q = this.value.trim().toLocaleLowerCase('tr');
+                    let visible = 0;
+                    const cards = document.querySelectorAll('.doly-card');
+
+                    cards.forEach(card => {
+                        const name = (card.getAttribute('data-doly-name') || '').toLocaleLowerCase('tr');
+                        const show = !q || name.includes(q);
+                        card.closest('.col-md-2').style.display = show ? '' : 'none';
+                        if (show) visible++;
+                    });
+
+                    info.textContent = q ? `${visible} / ${cards.length} dolly gösteriliyor` : '';
+                });
             });
 
             let currentRange = { hours: 24 };
@@ -655,28 +739,31 @@ else
                         card.setAttribute('data-lng', d.lng ?? '');
                         card.setAttribute('data-status', d.isFull ? 'true' : 'false');
 
-                                   const hasTemp = d.sicaklik !== null && d.sicaklik !== undefined;
-            const temp = hasTemp ? Number(d.sicaklik) : null;
+                        const hasTemp = d.sicaklik !== null && d.sicaklik !== undefined;
+                        const temp = hasTemp ? Number(d.sicaklik) : null;
 
-            // 1. Arka plan rengi (Veri yoksa GRI, varsa sıcaklık kontrolü)
-            card.querySelector('[data-field="body"]').style.backgroundColor =
-                !hasTemp ? '#b3b3b3' : (temp <= 25 ? '#28c76f' : '#ea5455');
+                        // 1. Renk için gerekli verileri karta yaz, sonra rengi uygula
+                        //    (veri yoksa gri, 5 dk'dan eskiyse gri, 25°C üstüyse kırmızı, aksi halde yeşil)
+                        card.setAttribute('data-temp', hasTemp ? temp : '');
+                        const parsedMs = parseTrDate(d.updated);
+                        card.setAttribute('data-updated-ms', parsedMs ?? '');
+                        applyCardColor(card);
 
-            // 2. Sıcaklık metni (Veri yoksa "-", varsa "X.X°C")
-            card.querySelector('[data-field="temp"]').textContent =
-                hasTemp ? `${temp.toFixed(1).replace(',', '.')}°C` : '-';
+                        // 2. Sıcaklık metni (Veri yoksa "-", varsa "X.X°C")
+                        card.querySelector('[data-field="temp"]').textContent =
+                            hasTemp ? `${temp.toFixed(1).replace(',', '.')}°C` : '-';
 
-            // 3. Diğer alanlar
-            card.querySelector('[data-field="nem"]').textContent =
-                (d.nem !== null && d.nem !== undefined) ? `%${Math.round(d.nem)}` : '%-';
+                        // 3. Diğer alanlar
+                        card.querySelector('[data-field="nem"]').textContent =
+                            (d.nem !== null && d.nem !== undefined) ? `%${Math.round(d.nem)}` : '%-';
 
-            card.querySelector('[data-field="updated"]').textContent = d.updated ?? '-';
+                        card.querySelector('[data-field="updated"]').textContent = d.updated ?? '-';
 
-            const uldEl = card.querySelector('[data-field="uld"]');
-            if (uldEl) uldEl.textContent = d.uldNo || '-';
+                        const uldEl = card.querySelector('[data-field="uld"]');
+                        if (uldEl) uldEl.textContent = d.uldNo || '-';
 
-            const sccEl = card.querySelector('[data-field="scc"]');
-            if (sccEl) sccEl.textContent = d.sccCode || '-';
+                        const sccEl = card.querySelector('[data-field="scc"]');
+                        if (sccEl) sccEl.textContent = d.sccCode || '-';
 
                         if (modalOpen && openId === d.dollyId) {
                             modalEl.setAttribute('data-current-lat', d.lat ?? '');
@@ -702,6 +789,9 @@ else
             }
 
             setInterval(refreshCards, 5000);
+
+            // Yeni veri gelmese bile kartlar zamanla griye dönsün
+            setInterval(() => document.querySelectorAll('.doly-card').forEach(applyCardColor), 15000);
 
             setInterval(function () {
                 if (document.querySelector('.modal.show') && currentRange) loadCharts(currentRange);
